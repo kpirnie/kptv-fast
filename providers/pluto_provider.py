@@ -64,6 +64,10 @@ class PlutoProvider(BaseProvider):
         self._stitcher_params: Optional[str] = None
         self._session_expiry:  float         = 0.0
 
+        # live channel dicts (channel_id -> raw channel with stitched.path)
+        # kept for play-time resolution via /play/pluto/live:<id>
+        self._live_channels: dict = {}
+
         self._base_headers = {
             "accept":           "*/*",
             "accept-language":  "en-US,en;q=0.9",
@@ -258,10 +262,14 @@ class PlutoProvider(BaseProvider):
                     self.logger.debug(f"No stream URL for Pluto channel: {name}")
                     continue
 
+                # remember the raw channel dict for play-time resolution;
+                # emit a resolver URL so playlists never bake session JWTs
+                self._live_channels[str(channel_id)] = ch
+
                 channel_info = {
                     "id":          str(channel_id),
                     "name":        name,
-                    "stream_url":  stream_url,
+                    "stream_url":  f"/play/pluto/live:{channel_id}",
                     "logo":        logo,
                     "group":       group,
                     "number":      int(number) if number else None,
@@ -456,7 +464,16 @@ class PlutoProvider(BaseProvider):
         return seasons
 
     def resolve_stream(self, channel_id: str) -> Optional[str]:
-        """Resolve /play/pluto/vod:<id> to a stitched HLS URL on a fresh session."""
+        """Resolve /play/pluto/ URLs to a stitched HLS URL on a fresh session."""
+        # live channels: refresh the session, then build from the cached dict
+        if channel_id.startswith("live:"):
+            ch = self._live_channels.get(channel_id[5:])
+            if not ch:
+                return None
+            if not self._get_session() or not self._stitcher_host:
+                return None
+            return self._build_stream_url(ch)
+
         if not channel_id.startswith("vod:"):
             return None
 

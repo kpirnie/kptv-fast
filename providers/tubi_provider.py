@@ -28,6 +28,10 @@ class TubiProvider(BaseProvider):
         self.device_id = str(uuid.uuid4())
         self.access_token = None
         self.token_expires_at = 0
+
+        # live channel dicts (channel-id -> channel with url) kept for
+        # play-time resolution via /play/tubi/live:<id>
+        self._live_channels = {}
         
         self.headers = {
             'accept': '*/*',
@@ -263,12 +267,15 @@ class TubiProvider(BaseProvider):
                     channel_info = {
                         'id': f"tubi-{channel['channel-id']}",
                         'name': channel['name'],
-                        'stream_url': channel['url'],
+                        'stream_url': f"/play/tubi/live:{channel['channel-id']}",
                         'logo': channel.get('logo', ''),
                         'group': ';'.join(channel.get('group', ['Tubi'])) if channel.get('group') else 'Tubi',
                         'description': f"Tubi channel: {channel['name']}",
                         'language': 'en'
                     }
+
+                    # remember for play-time resolution
+                    self._live_channels[str(channel['channel-id'])] = channel
                     
                     if self.validate_channel(channel_info):
                         processed_channels.append(self.normalize_channel(channel_info))
@@ -443,7 +450,16 @@ class TubiProvider(BaseProvider):
         return seasons
 
     def resolve_stream(self, channel_id: str) -> Optional[str]:
-        """Resolve /play/tubi/vod:<movies|tv-shows>:<id> to the title's unencrypted HLS manifest"""
+        """Resolve /play/tubi/ URLs to an unencrypted HLS manifest."""
+        # live channels: serve the current cached url (JWT ~72h, refreshed
+        # with the cache) so playlists never pin a stale token
+        if channel_id.startswith('live:'):
+            ch = self._live_channels.get(channel_id[5:])
+            if not ch:
+                return None
+            url = str(ch.get('url') or '').strip()
+            return url or None
+
         if not channel_id.startswith('vod:'):
             return None
 

@@ -24,6 +24,11 @@ class PlexProvider(BaseProvider):
         self.device_id = self._generate_device_id()
         self.access_token = None
         self.token_expires_at = 0
+
+        # live channel part-key paths, channel_id (bare) -> Media/Part key;
+        # resolve_stream rebuilds the URL with a fresh token at play time
+        # (baked tokens rot after ~6h and kill playback via cached playlists)
+        self._live_parts = {}
         
         # Get region from environment or default to local
         self.region = os.getenv('PLEX_REGION', 'local')
@@ -213,11 +218,14 @@ class PlexProvider(BaseProvider):
                             
                             # Build stream URL
                             stream_url = f"https://epg.provider.plex.tv{key_values[0]}?X-Plex-Token={token}"
-                            
+
+                            # remember the part key for play-time resolution
+                            self._live_parts[channel_id] = key_values[0]
+
                             channel_info = {
                                 'id': f"plex-{channel_id}",
                                 'name': name,
-                                'stream_url': stream_url,
+                                'stream_url': f"/play/plex/{channel_id}",
                                 'logo': logo or '',
                                 'group': genre_name,
                                 'description': f"Plex channel: {name}",
@@ -242,6 +250,16 @@ class PlexProvider(BaseProvider):
             self.logger.error(f"Error fetching Plex channels: {e}")
             return []
     
+    def resolve_stream(self, channel_id: str) -> Optional[str]:
+        """Resolve /play/plex/<channel_id> to the part URL with a fresh token."""
+        key = self._live_parts.get(channel_id)
+        if not key:
+            return None
+        token = self._get_access_token()
+        if not token:
+            return None
+        return f"https://epg.provider.plex.tv{key}?X-Plex-Token={token}"
+
     def get_epg_data(self):
         """EPG handled by aggregator"""
         return {}
